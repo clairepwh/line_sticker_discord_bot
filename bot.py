@@ -191,6 +191,21 @@ def load_first_page(url):
 
 def search_packs(keyword, page=1, source=None):
     keyword = keyword.strip()
+    if keyword.lower() == "joguman" and page == 0:
+        url = f"https://store.line.me/search/zh-Hant?q={quote(keyword)}"
+
+        with requests.Session() as session:
+            html = fetch(session, url, PAGE_LIMIT)
+            soup = BeautifulSoup(html, "html.parser")
+
+        ids = list(dict.fromkeys(
+            re.findall(rb"/stickershop/product/(\d+)", html)
+        ))
+
+        print("SEARCH DEBUG")
+        print("HTML length:", len(html))
+        print("Product IDs:", [item.decode() for item in ids])
+        print("Product count:", len(ids), flush=True)
     if not 1 <= len(keyword) <= 60:
         raise ValueError("搜尋字詞須為 1–60 個字。")
 
