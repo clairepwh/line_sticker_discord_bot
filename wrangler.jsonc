@@ -1,0 +1,8 @@
+{
+    "name": "line-tw-search-test",
+    "main": "src/index.js",
+    "compatibility_date": "2026-12-02",
+    "placement": {
+        "region": "gcp:asia-east1"
+    }
+}

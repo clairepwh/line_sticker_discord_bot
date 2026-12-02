@@ -47,9 +47,10 @@ def check_image(url):
         raise ValueError("圖片網址不是 PNG。")
 
 
-def fetch(session, url, limit):
-    with session.get(url, headers=HEADERS, stream=True, allow_redirects=False,
-                     timeout=(10, 20)) as response:
+
+def fetch(session, url, limit, headers=None):
+    with session.get(url, headers=headers or HEADERS, stream=True,
+                     allow_redirects=False, timeout=(10, 20)) as response:
         if response.is_redirect:
             raise ValueError("LINE 回傳了非預期的轉址。")
         response.raise_for_status()
@@ -59,6 +60,7 @@ def fetch(session, url, limit):
             if len(data) > limit:
                 raise ValueError(f"下載檔案超過大小限制（{limit}）。")
         return bytes(data)
+
 
 
 def png(session, url):
@@ -189,87 +191,62 @@ def load_first_page(url):
     return title, stickers, load_page(stickers, 0)
 
 
+
 def search_packs(keyword, page=1, source=None):
     keyword = keyword.strip()
-    if keyword.lower() == "joguman" and page == 0:
-        url = f"https://store.line.me/search/zh-Hant?q={quote(keyword)}"
-
-        with requests.Session() as session:
-            html = fetch(session, url, PAGE_LIMIT)
-            soup = BeautifulSoup(html, "html.parser")
-
-        ids = list(dict.fromkeys(
-            re.findall(rb"/stickershop/product/(\d+)", html)
-        ))
-
-        print("SEARCH DEBUG")
-        print("HTML length:", len(html))
-        print("Product IDs:", [item.decode() for item in ids])
-        print("Product count:", len(ids), flush=True)
     if not 1 <= len(keyword) <= 60:
         raise ValueError("搜尋字詞須為 1–60 個字。")
 
+    offset = (page - 1) * 36
+    key = os.getenv("SEARCH_WORKER_KEY")
+
     with requests.Session() as session:
-        if source != "api":
-            for path in ("search/sticker/zh-Hant", "search/zh-Hant"):
-                url = f"https://store.line.me/{path}?q={quote(keyword)}&page={page}"
-                try:
-                    soup = BeautifulSoup(fetch(session, url, PAGE_LIMIT), "html.parser")
-                except (requests.RequestException, ValueError):
-                    continue
+        if key:
+            url = (f"https://line-tw-search-test.discord-sticker-bot.workers.dev/search"
+                   f"?query={quote(keyword)}&offset={offset}")
+            headers = {**HEADERS, "X-Search-Key": key}
+            data = json.loads(fetch(session, url, PAGE_LIMIT, headers))
+        else:
+            url = (f"https://store.line.me/api/search/sticker?"
+                   f"category=sticker&type=ALL&offset={offset}&limit=36"
+                   f"&includeFacets=true&query={quote(keyword)}")
+            data = json.loads(fetch(session, url, PAGE_LIMIT))
 
-                packs = []
-                seen = set()
-                for link in soup.select('a[href*="/stickershop/product/"]'):
-                    href = urljoin("https://store.line.me", link.get("href", ""))
-                    try:
-                        check_product(href)
-                    except ValueError:
-                        continue
-                    pack_id = re.search(r"/product/(\d+)", href).group(1)
-                    if pack_id in seen:
-                        continue
-                    seen.add(pack_id)
-                    img = link.select_one("img")
-                    card = link.find_parent("li") or link
-                    title = (link.get("title", "") or card.get_text(" ", strip=True) or
-                             (img.get("alt", "") if img else ""))
-                    title = re.sub(r"\s*(?:NT\$|US\$)\s*\d+(?:\.\d+)?$", "", title).strip()
-                    cover = (img.get("data-src") or img.get("src") or "") if img else ""
-                    cover = urljoin("https://store.line.me", cover) if cover else ""
-                    if urlsplit(cover).hostname not in ("store.line.me", "stickershop.line-scdn.net"):
-                        cover = ""
-                    packs.append(((title or f"貼圖 {pack_id}")[:100],
-                                  f"https://store.line.me/stickershop/product/{pack_id}/zh-Hant", cover))
+    packs = []
+    seen = set()
+    items = data.get("items", [])
 
-                if packs:
-                    more = False
-                    for link in soup.select('a[href*="page="]'):
-                        target = urlsplit(urljoin(url, link.get("href", "")))
-                        values = parse_qs(target.query).get("page", [])
-                        if "/search" in target.path and values and values[0].isdigit() and int(values[0]) > page:
-                            more = True
-                            break
-                    return packs, more, "web"
+    for item in items:
+        pack_id = str(item.get("id", ""))
+        if not re.fullmatch(r"\d{1,20}", pack_id) or pack_id in seen:
+            continue
 
-        offset = (page - 1) * SEARCH_PER_PAGE
-        api = (f"https://store.line.me/api/search/sticker?query={quote(keyword)}"
-               f"&offset={offset}&limit={SEARCH_PER_PAGE + 1}&type=ALL&includeFacets=false")
-        items = json.loads(fetch(session, api, PAGE_LIMIT)).get("items", [])
-        packs = []
-        seen = set()
-        for item in items:
-            pack_id = str(item.get("id", ""))
-            if not re.fullmatch(r"\d{1,20}", pack_id) or pack_id in seen:
-                continue
-            seen.add(pack_id)
-            title = str(item.get("title") or f"貼圖 {pack_id}")[:100]
-            cover = item.get("mainImageUrl") or item.get("imageUrl") or ""
-            if not isinstance(cover, str) or urlsplit(cover).hostname not in ("store.line.me", "stickershop.line-scdn.net"):
+        seen.add(pack_id)
+        title = str(item.get("title") or f"貼圖 {pack_id}")[:100]
+
+        cover = item.get("cover") or (item.get("listIcon") or {}).get("src", "")
+        if not isinstance(cover, str):
+            cover = ""
+
+        try:
+            host = urlsplit(cover).hostname
+            if host not in ("store.line.me", "stickershop.line-scdn.net"):
                 cover = ""
-            packs.append((title, f"https://store.line.me/stickershop/product/{pack_id}/zh-Hant", cover))
-        return packs[:SEARCH_PER_PAGE], len(packs) > SEARCH_PER_PAGE, "api"
+            else:
+                check_host(cover, host)
+        except (ValueError, TypeError):
+            cover = ""
 
+        packs.append((
+            title,
+            f"https://store.line.me/stickershop/product/{pack_id}/zh-Hant",
+            cover
+        ))
+
+    total = int(data.get("totalCount", len(items)))
+    has_next = offset + len(items) < total
+
+    return packs, has_next, "api"
 
 def product_cover(url):
     check_product(url)
