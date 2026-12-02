@@ -623,6 +623,8 @@ async def search(interaction: discord.Interaction, keyword: str, public: str = N
         view.preload()
         view.preload_covers(0)
     except (requests.RequestException, ValueError) as exc:
+        print(f"SEARCH ERROR: {type(exc).__name__}: {exc}", flush=True)
+        print(f"Worker enabled: {bool(os.getenv('SEARCH_WORKER_KEY'))}", flush=True)
         await interaction.followup.send(f"搜尋失敗：{error_message(exc)}", ephemeral=private)
 
 
